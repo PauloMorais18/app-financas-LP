@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import {
@@ -1305,6 +1306,7 @@ function OrderForm({ notify }: { notify: (message: string, error?: boolean) => v
           <Field label="Valor total"><div className="money-input automatic-order-value"><span>R$</span><input value={values.value.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})} readOnly aria-label="Valor total calculado pelos produtos" /></div></Field>
           <Field label="Status"><select value={values.status} onChange={(e) => { const status=e.target.value as Order["status"]; setValues((current)=>({...current,status,paid:status==="delivered"?true:current.paid})); }}>{Object.entries(orderStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
           <label className={`order-paid order-paid-form ${values.paid ? "checked" : ""}`}><input type="checkbox" checked={values.paid} disabled={values.status === "delivered"} onChange={(e)=>set("paid",e.target.checked)} /><span>{values.paid ? "Pedido pago" : "Pedido não pago"}</span>{values.status === "delivered" && <small>Pedidos entregues são pagos automaticamente.</small>}</label>
+          {id && <OrderPartialPayments orderId={id} orderValue={values.value} paid={values.paid || values.status === "delivered"} notify={notify} />}
           <Field label="Observações" wide><textarea rows={4} value={values.observation} onChange={(e) => set("observation", e.target.value)} /></Field>
         </div>
         <div className="form-actions"><button type="button" className="outline" onClick={() => navigate("/pedidos")}>Cancelar</button><button className="primary" disabled={!values.sourceId || !values.title.trim() || !values.customer.trim()}>{id ? "Salvar alterações" : "Cadastrar pedido"}</button></div>
@@ -1933,6 +1935,32 @@ function Configuration({
       </article>
     </>
   );
+}
+
+const partialPaymentMethods=["PIX","Dinheiro","Cartão de débito","Cartão de crédito","Transferência","Não informado"];
+function OrderPartialPayments({orderId,orderValue,paid,notify}:{orderId:string;orderValue:number;paid:boolean;notify:(message:string,error?:boolean)=>void}){
+  const payments=useLoad<Transaction[]>(`/orders/${orderId}/payments`,[]);
+  const empty={date:todayBrasilia(),value:0,paymentMethod:"PIX",observation:""};
+  const [draft,setDraft]=useState(empty),[editingId,setEditingId]=useState<string|null>(null),[saving,setSaving]=useState(false);
+  const received=payments.data.filter((item)=>item.status==="paid").reduce((total,item)=>total+item.value,0),remaining=Math.max(0,orderValue-received);
+  const reset=()=>{setDraft(empty);setEditingId(null)};
+  const save=async()=>{if(!draft.date||draft.value<=0){notify("Informe a data e um valor maior que zero.",true);return}setSaving(true);try{editingId?await api.put(`/orders/${orderId}/payments/${editingId}`,draft):await api.post(`/orders/${orderId}/payments`,draft);notify(editingId?"Recebimento atualizado.":"Recebimento lançado.");reset();payments.reload()}catch(error){notify(errorMessage(error),true)}finally{setSaving(false)}};
+  const edit=(item:Transaction)=>{setEditingId(item.id);setDraft({date:item.date,value:item.value,paymentMethod:item.paymentMethod||"Não informado",observation:item.observation||""})};
+  const remove=async(item:Transaction)=>{if(!confirm(`Excluir o recebimento de ${money.format(item.value)} em ${dateBR(item.date)}?`))return;try{await api.delete(`/orders/${orderId}/payments/${item.id}`);if(editingId===item.id)reset();notify("Recebimento excluído.");payments.reload()}catch(error){notify(errorMessage(error),true)}};
+  const enterSaves=(event:KeyboardEvent)=>{if(event.key==="Enter"){event.preventDefault();save()}};
+  return <div className="partial-payments">
+    <div className="partial-payments-head"><div><strong>Recebimentos parciais</strong><small>Os valores lançados entram no dashboard como ganhos.</small></div><div className="partial-payments-totals"><span>Recebido <strong>{money.format(received)}</strong></span><span>Restante <strong>{money.format(remaining)}</strong></span></div></div>
+    {payments.data.length>0&&<div className="partial-payments-list">{payments.data.map((item)=><div className={`partial-payment ${editingId===item.id?"editing":""}`} key={item.id}><span>{dateBR(item.date)}</span><span>{item.paymentMethod}</span><span className="partial-payment-obs">{item.observation||"—"}</span><strong>{money.format(item.value)}</strong><button type="button" onClick={()=>edit(item)} aria-label="Editar recebimento" title="Editar"><Pencil/></button><button type="button" onClick={()=>remove(item)} aria-label="Excluir recebimento" title="Excluir"><Trash2/></button></div>)}</div>}
+    {!payments.loading&&!payments.data.length&&<small className="partial-payments-empty">Nenhum recebimento parcial lançado.</small>}
+    <div className="partial-payment-form" onKeyDown={enterSaves}>
+      <label>Data<input type="date" value={draft.date} onChange={(e)=>setDraft({...draft,date:e.target.value})}/></label>
+      <label>Valor<div className="money-input"><span>R$</span><CurrencyInput value={draft.value} onChange={(value)=>setDraft({...draft,value})}/></div></label>
+      <label>Forma<select value={draft.paymentMethod} onChange={(e)=>setDraft({...draft,paymentMethod:e.target.value})}>{partialPaymentMethods.map((method)=><option key={method}>{method}</option>)}</select></label>
+      <label className="partial-payment-obs-field">Observação<input value={draft.observation} onChange={(e)=>setDraft({...draft,observation:e.target.value})} placeholder="Opcional"/></label>
+      <div className="partial-payment-actions">{editingId&&<button type="button" className="outline" onClick={reset}>Cancelar</button>}<button type="button" className="primary" disabled={saving||draft.value<=0} onClick={save}>{editingId?"Salvar":<><Plus/>Lançar</>}</button></div>
+    </div>
+    {paid&&received>0&&<small className="partial-payments-note">Com o pedido pago, apenas o saldo restante ({money.format(remaining)}) é lançado automaticamente como ganho.</small>}
+  </div>;
 }
 
 function CurrencyInput({value,onChange,selectOnFocus=false}:{value:number;onChange:(value:number)=>void;selectOnFocus?:boolean}){
